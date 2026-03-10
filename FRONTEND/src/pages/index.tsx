@@ -1,134 +1,313 @@
+
 import { useEffect, useMemo, useState } from "react";
-import { getPerformance, scanApk } from "@/lib/api";
-
-type ScanResponse = {
-  experiment: "exp1" | "exp2" | "exp3";
-  threshold: number;
-  best_match: {
-    family: string;
-    matched_sample: string;
-    score: number;
-  };
-  decision: {
-    is_malware: boolean;
-    family: string;
-  };
-};
-
-type ExperimentPerformance = {
-  experiment: string;
-  threshold: number;
-  seen_families: string[];
-  unseen_families: string[];
-  overall_accuracy: number;
-  seen_accuracy: number;
-  unseen_accuracy: number;
-};
-
-type PerformanceResponse = {
-  exp1?: ExperimentPerformance;
-};
+import {
+  convertDataset,
+  convertSupport,
+  evaluateExperiment,
+  generateSupportEmbeddings,
+  getPerformance,
+  scanApk,
+  trainExperiment,
+  type ExperimentEvaluation,
+  type ExperimentId,
+  type PerformanceResponse,
+  type ScanResponse,
+} from "@/lib/api";
 
 function safeErrorMessage(err: unknown): string {
   if (typeof err === "string") return err;
   if (err instanceof Error) return err.message;
-  if (err && typeof err === "object") {
-    try {
-      return JSON.stringify(err);
-    } catch {
-      return "An unexpected error occurred";
-    }
-  }
   return "An unexpected error occurred";
 }
 
-export default function Home() {
-  const [file, setFile] = useState<File | null>(null);
-  const [experiment, setExperiment] = useState<"exp1" | "exp2" | "exp3">("exp1");
-  const [useCustom, setUseCustom] = useState(false);
-  const [threshold, setThreshold] = useState<string>("");
+const FAMILY_OPTIONS = ["Adware", "Banking", "Benign", "Riskware", "SMSware"];
+const DEFAULT_TRAIN = ["Adware", "Banking", "Riskware"];
 
-  const [loading, setLoading] = useState(false);
-  const [data, setData] = useState<ScanResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+export default function Home() {
+  const [experiment, setExperiment] = useState<ExperimentId>("exp1");
+  const [file, setFile] = useState<File | null>(null);
+  const [threshold, setThreshold] = useState("0.30");
+  const [trainFamilies, setTrainFamilies] = useState<string[]>(DEFAULT_TRAIN);
+  const [epochs, setEpochs] = useState("8");
+  const [batch, setBatch] = useState("32");
+  const [lr, setLr] = useState("0.001");
+
+  const [scanLoading, setScanLoading] = useState(false);
+  const [scanResult, setScanResult] = useState<ScanResponse | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+
+  const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [performance, setPerformance] = useState<PerformanceResponse | null>(null);
-  const [perfLoading, setPerfLoading] = useState(true);
-  const [perfError, setPerfError] = useState<string | null>(null);
+  const [perfLoading, setPerfLoading] = useState(false);
 
-  const recommended = useMemo(() => 0.3, []);
+  const selectedPerf = performance?.[experiment];
+  const selectedEval = selectedPerf?.evaluation ?? null;
+  const selectedHistory = selectedPerf?.history ?? null;
 
-  useEffect(() => {
-    async function loadPerformance() {
-      try {
-        setPerfLoading(true);
-        setPerfError(null);
-        const res = await getPerformance();
-        setPerformance(res);
-      } catch (e) {
-        setPerfError(safeErrorMessage(e));
-      } finally {
-        setPerfLoading(false);
-      }
-    }
-
-    loadPerformance();
-  }, []);
-
-  async function onScan() {
-    setError(null);
-    setData(null);
-
-    if (!file) {
-      setError("Please select an APK file first.");
-      return;
-    }
-
-    setLoading(true);
-
+  async function refreshPerformance() {
     try {
-      const th = useCustom && threshold.trim() ? Number(threshold) : undefined;
-      const res = await scanApk({
-        file,
-        experiment,
-        threshold: th,
-      });
-      setData(res as ScanResponse);
+      setPerfLoading(true);
+      const data = await getPerformance();
+      setPerformance(data);
     } catch (e) {
-      setError(safeErrorMessage(e));
+      setActionError(safeErrorMessage(e));
     } finally {
-      setLoading(false);
+      setPerfLoading(false);
     }
   }
 
-  const perf = performance?.exp1;
+  useEffect(() => {
+    refreshPerformance();
+  }, []);
+
+  async function handleConvertDataset() {
+    try {
+      setActionLoading("dataset");
+      setActionError(null);
+      setActionMessage(null);
+      const res = await convertDataset();
+      setActionMessage(`Dataset converted. Total images written: ${res.total_images_written}`);
+    } catch (e) {
+      setActionError(safeErrorMessage(e));
+    } finally {
+      setActionLoading(null);
+      refreshPerformance();
+    }
+  }
+
+  async function handleConvertSupport() {
+    try {
+      setActionLoading("support");
+      setActionError(null);
+      setActionMessage(null);
+      const res = await convertSupport();
+      setActionMessage(`Support set converted. Total images written: ${res.total_images_written}`);
+    } catch (e) {
+      setActionError(safeErrorMessage(e));
+    } finally {
+      setActionLoading(null);
+      refreshPerformance();
+    }
+  }
+
+  async function handleTrain() {
+    try {
+      setActionLoading("train");
+      setActionError(null);
+      setActionMessage(null);
+
+      const res = await trainExperiment({
+        experiment,
+        epochs: Number(epochs),
+        batch: Number(batch),
+        lr: Number(lr),
+        trainFamilies,
+      });
+
+      setActionMessage(
+        `Training completed for ${experiment.toUpperCase()}. Best loss: ${res.history?.best_loss ?? "saved"}`
+      );
+    } catch (e) {
+      setActionError(safeErrorMessage(e));
+    } finally {
+      setActionLoading(null);
+      refreshPerformance();
+    }
+  }
+
+  async function handleSupportEmbeddings() {
+    try {
+      setActionLoading("embeddings");
+      setActionError(null);
+      setActionMessage(null);
+
+      const res = await generateSupportEmbeddings(experiment);
+      setActionMessage(
+        `Support embeddings generated for ${experiment.toUpperCase()}. Saved: ${res.embeddings_saved}`
+      );
+    } catch (e) {
+      setActionError(safeErrorMessage(e));
+    } finally {
+      setActionLoading(null);
+      refreshPerformance();
+    }
+  }
+
+  async function handleEvaluate() {
+    try {
+      setActionLoading("evaluate");
+      setActionError(null);
+      setActionMessage(null);
+
+      const res: ExperimentEvaluation = await evaluateExperiment({
+        experiment,
+        threshold: Number(threshold),
+        trainFamilies,
+      });
+
+      setActionMessage(
+        `Evaluation complete for ${res.experiment.toUpperCase()} | Overall Accuracy: ${res.overall_accuracy}%`
+      );
+    } catch (e) {
+      setActionError(safeErrorMessage(e));
+    } finally {
+      setActionLoading(null);
+      refreshPerformance();
+    }
+  }
+
+  async function handleScan() {
+    if (!file) {
+      setScanError("Please select an APK file first.");
+      return;
+    }
+
+    try {
+      setScanLoading(true);
+      setScanError(null);
+      setScanResult(null);
+
+      const res = await scanApk({
+        file,
+        experiment,
+        threshold: Number(threshold),
+      });
+
+      setScanResult(res);
+    } catch (e) {
+      setScanError(safeErrorMessage(e));
+    } finally {
+      setScanLoading(false);
+    }
+  }
+
+  function toggleFamily(family: string) {
+    setTrainFamilies((prev) =>
+      prev.includes(family) ? prev.filter((f) => f !== family) : [...prev, family]
+    );
+  }
+
+  const epochsLoss = useMemo(() => selectedHistory?.epochs ?? [], [selectedHistory]);
 
   return (
     <div className="container">
-      <div style={{ marginBottom: 22 }}>
-        <div
-          style={{
-            fontSize: 34,
-            fontWeight: 900,
-            letterSpacing: "-0.03em",
-            lineHeight: 1.1,
-            marginBottom: 8,
-          }}
-        >
-          Android Malware Detection
+      <div className="heroShell">
+        <div>
+          <div className="heroTitle">Android Malware Few-Shot Learning Dashboard</div>
+          <div className="heroSub">
+            End-to-end workflow: APK dataset conversion, training, support generation,
+            evaluation, and live malware scanning.
+          </div>
         </div>
-        <div style={{ fontSize: 16, color: "var(--muted)", marginBottom: 6 }}>
-          Thesis Dashboard
+        <div className="heroBadge">CPU Mode</div>
+      </div>
+
+      <div className="topGrid">
+        <div className="card">
+          <div className="sectionTitle">Experiment Control</div>
+
+          <label className="label">Select Experiment</label>
+          <select
+            className="select"
+            value={experiment}
+            onChange={(e) => setExperiment(e.target.value as ExperimentId)}
+          >
+            <option value="exp1">Exp1 — CNN4</option>
+            <option value="exp2">Exp2 — CNN6 + Dropout</option>
+            <option value="exp3">Exp3 — ResNet34</option>
+          </select>
+
+          <label className="label" style={{ marginTop: 14 }}>Threshold</label>
+          <input
+            className="input"
+            type="number"
+            step="0.01"
+            value={threshold}
+            onChange={(e) => setThreshold(e.target.value)}
+          />
+
+          <label className="label" style={{ marginTop: 14 }}>Training Families</label>
+          <div className="pillWrap">
+            {FAMILY_OPTIONS.map((fam) => (
+              <button
+                key={fam}
+                type="button"
+                className={`pill ${trainFamilies.includes(fam) ? "active" : ""}`}
+                onClick={() => toggleFamily(fam)}
+              >
+                {fam}
+              </button>
+            ))}
+          </div>
+
+          <div className="statsGrid" style={{ marginTop: 14 }}>
+            <div className="statTile">
+              <div className="statLabel">Epochs</div>
+              <input className="input compactInput" value={epochs} onChange={(e) => setEpochs(e.target.value)} />
+            </div>
+            <div className="statTile">
+              <div className="statLabel">Batch</div>
+              <input className="input compactInput" value={batch} onChange={(e) => setBatch(e.target.value)} />
+            </div>
+            <div className="statTile">
+              <div className="statLabel">Learning Rate</div>
+              <input className="input compactInput" value={lr} onChange={(e) => setLr(e.target.value)} />
+            </div>
+          </div>
         </div>
-        <div className="small">
-          Upload APK → grayscale conversion → support-set comparison → threshold-based decision
+
+        <div className="card">
+          <div className="sectionTitle">Automation Pipeline</div>
+
+          <div className="buttonGrid">
+            <button className="button primaryButton" onClick={handleConvertDataset} disabled={!!actionLoading}>
+              {actionLoading === "dataset" ? "Converting dataset..." : "1. Convert Dataset APKs"}
+            </button>
+
+            <button className="button secondaryButton" onClick={handleConvertSupport} disabled={!!actionLoading}>
+              {actionLoading === "support" ? "Converting support..." : "2. Convert Support APKs"}
+            </button>
+
+            <button className="button secondaryButton" onClick={handleTrain} disabled={!!actionLoading}>
+              {actionLoading === "train" ? "Training..." : "3. Train Model"}
+            </button>
+
+            <button className="button secondaryButton" onClick={handleSupportEmbeddings} disabled={!!actionLoading}>
+              {actionLoading === "embeddings" ? "Generating embeddings..." : "4. Generate Support Embeddings"}
+            </button>
+
+            <button className="button secondaryButton" onClick={handleEvaluate} disabled={!!actionLoading}>
+              {actionLoading === "evaluate" ? "Evaluating..." : "5. Evaluate Experiment"}
+            </button>
+
+            <button className="button ghostButton" onClick={refreshPerformance} disabled={perfLoading}>
+              {perfLoading ? "Refreshing..." : "Refresh Dashboard"}
+            </button>
+          </div>
+
+          {actionMessage && (
+            <div className="resultAlert success" style={{ marginTop: 16 }}>
+              <div className="resultAlertTitle">Success</div>
+              <div className="resultAlertText">{actionMessage}</div>
+            </div>
+          )}
+
+          {actionError && (
+            <div className="resultAlert danger" style={{ marginTop: 16 }}>
+              <div className="resultAlertTitle">Error</div>
+              <div className="resultAlertText">{actionError}</div>
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="grid">
-        <div style={{ display: "grid", gap: 16 }}>
+      <div className="grid" style={{ marginTop: 18 }}>
+        <div style={{ display: "grid", gap: 18 }}>
           <div className="card">
-            <div className="sectionTitle">Upload APK</div>
+            <div className="sectionTitle">Live APK Scan</div>
 
             <input
               className="input"
@@ -138,199 +317,167 @@ export default function Home() {
             />
 
             <div className="fileBox" style={{ marginTop: 12 }}>
-              <div className="small" style={{ marginBottom: 4 }}>
-                Selected File
-              </div>
+              <div className="small">Selected File</div>
               <div className="fileName">{file ? file.name : "No file selected"}</div>
             </div>
-          </div>
 
-          <div className="card">
-            <div className="sectionTitle">Experiment</div>
-
-            <select
-              className="select"
-              value={experiment}
-              onChange={(e) =>
-                setExperiment(e.target.value as "exp1" | "exp2" | "exp3")
-              }
+            <button
+              className="button primaryButton"
+              style={{ marginTop: 14 }}
+              onClick={handleScan}
+              disabled={scanLoading}
             >
-              <option value="exp1">Exp1 — CNN4</option>
-              <option value="exp2">Exp2 — CNN6 + Dropout</option>
-              <option value="exp3">Exp3 — ResNet34</option>
-            </select>
-
-            <div className="small" style={{ marginTop: 10 }}>
-              Right now only <b>Exp1</b> is ready in backend, so keep Exp1 selected.
-            </div>
-          </div>
-
-          <div className="card">
-            <div className="sectionTitle">Threshold</div>
-
-            <label className="small" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <input
-                type="checkbox"
-                checked={useCustom}
-                onChange={() => setUseCustom(!useCustom)}
-              />
-              Use custom threshold
-            </label>
-
-            <input
-              className="input"
-              type="number"
-              step="0.01"
-              disabled={!useCustom}
-              placeholder={`Recommended: ${recommended}`}
-              value={threshold}
-              onChange={(e) => setThreshold(e.target.value)}
-              style={{ marginTop: 12 }}
-            />
-          </div>
-
-          <div className="card">
-            <button className="button primaryButton" onClick={onScan} disabled={loading}>
-              {loading ? "Scanning APK..." : "Scan APK"}
+              {scanLoading ? "Scanning..." : "Scan Uploaded APK"}
             </button>
 
-            <div className="small" style={{ marginTop: 10 }}>
-              Backend: <b>{process.env.NEXT_PUBLIC_BACKEND_URL || "Not configured"}</b>
-            </div>
-          </div>
-        </div>
-
-        <div style={{ display: "grid", gap: 16 }}>
-          <div className="card heroCard">
-            <div className="sectionTitle">Scan Result</div>
-
-            {!loading && !error && !data && (
-              <div className="emptyState">
-                <div className="emptyIcon">🛡️</div>
-                <div style={{ fontWeight: 700, marginBottom: 6 }}>No scan result yet</div>
-                <div className="small">Upload an APK and click Scan APK to see the prediction.</div>
-              </div>
-            )}
-
-            {loading && (
-              <div className="emptyState">
-                <div className="emptyIcon">⏳</div>
-                <div style={{ fontWeight: 700, marginBottom: 6 }}>Scanning in progress</div>
-                <div className="small">Please wait while the model compares the APK with support embeddings.</div>
-              </div>
-            )}
-
-            {error && (
-              <div className="resultAlert danger">
+            {scanError && (
+              <div className="resultAlert danger" style={{ marginTop: 16 }}>
                 <div className="resultAlertTitle">Scan Failed</div>
-                <div className="resultAlertText">{error}</div>
+                <div className="resultAlertText">{scanError}</div>
               </div>
             )}
 
-            {data && (
-              <>
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: 12,
-                    flexWrap: "wrap",
-                    marginBottom: 16,
-                  }}
-                >
-                  <div>
-                    {data.decision.is_malware ? (
-                      <span className="resultBadge danger">Malware Detected</span>
-                    ) : (
-                      <span className="resultBadge safe">Benign / Unknown</span>
-                    )}
-                  </div>
-
-                  <div className="miniPill">
-                    Experiment: <b>{data.experiment.toUpperCase()}</b>
-                  </div>
-                </div>
-
+            {scanResult && (
+              <div style={{ marginTop: 16 }}>
                 <div className="bigResultCard">
-                  <div className="bigResultLabel">Predicted Family</div>
-                  <div className="bigResultValue">{data.decision.family}</div>
+                  <div className="bigResultLabel">Prediction</div>
+                  <div className="bigResultValue">{scanResult.decision.family}</div>
                 </div>
 
-                <div className="statsGrid" style={{ marginTop: 14 }}>
+                <div className="statsGrid" style={{ marginTop: 12 }}>
+                  <div className="statTile">
+                    <div className="statLabel">Malware Status</div>
+                    <div className="statValueSmall">
+                      {scanResult.decision.is_malware ? "Malware Detected" : "Unknown / Benign"}
+                    </div>
+                  </div>
                   <div className="statTile">
                     <div className="statLabel">Best Match</div>
                     <div className="statValueSmall">
-                      {data.best_match.family} / {data.best_match.matched_sample}
+                      {scanResult.best_match.family} / {scanResult.best_match.matched_sample}
                     </div>
                   </div>
-
                   <div className="statTile">
-                    <div className="statLabel">Distance Score</div>
-                    <div className="statValueSmall">{data.best_match.score}</div>
+                    <div className="statLabel">Distance</div>
+                    <div className="statValueSmall">{scanResult.best_match.score}</div>
                   </div>
-
                   <div className="statTile">
-                    <div className="statLabel">Threshold</div>
-                    <div className="statValueSmall">{data.threshold}</div>
+                    <div className="statLabel">Image Size</div>
+                    <div className="statValueSmall">{scanResult.image_size} × {scanResult.image_size}</div>
                   </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="card">
+            <div className="sectionTitle">Training Progress</div>
+
+            {!selectedHistory && <div className="small">No training history yet for this experiment.</div>}
+
+            {selectedHistory && (
+              <>
+                <div className="statsGrid">
+                  <div className="statTile">
+                    <div className="statLabel">Best Loss</div>
+                    <div className="statValue">{selectedHistory.best_loss}</div>
+                  </div>
+                  <div className="statTile">
+                    <div className="statLabel">Train Families</div>
+                    <div className="statValueSmall">{selectedHistory.train_families.join(", ")}</div>
+                  </div>
+                </div>
+
+                <div className="epochList">
+                  {epochsLoss.map((item) => (
+                    <div className="epochRow" key={item.epoch}>
+                      <div>Epoch {item.epoch}</div>
+                      <div className="epochBarWrap">
+                        <div
+                          className="epochBar"
+                          style={{ width: `${Math.max(8, 100 - item.loss * 100)}%` }}
+                        />
+                      </div>
+                      <div>{item.loss}</div>
+                    </div>
+                  ))}
                 </div>
               </>
             )}
           </div>
+        </div>
 
-          <div className="card">
-            <div className="sectionTitle">Experiment Performance (EXP1)</div>
+        <div style={{ display: "grid", gap: 18 }}>
+          <div className="card heroCard">
+            <div className="sectionTitle">Experiment Evaluation</div>
 
-            {perfLoading && <div className="small">Loading performance...</div>}
+            {!selectedEval && <div className="small">Run evaluation to see advanced performance metrics.</div>}
 
-            {perfError && (
-              <div className="resultAlert danger" style={{ marginTop: 12 }}>
-                <div className="resultAlertTitle">Performance Error</div>
-                <div className="resultAlertText">{perfError}</div>
-              </div>
-            )}
-
-            {!perfLoading && !perfError && perf && (
+            {selectedEval && (
               <>
                 <div className="statsGrid">
                   <div className="statTile">
-                    <div className="statLabel">Model</div>
-                    <div className="statValue">CNN4</div>
-                  </div>
-
-                  <div className="statTile">
                     <div className="statLabel">Overall Accuracy</div>
-                    <div className="statValue">{perf.overall_accuracy}%</div>
+                    <div className="statValue">{selectedEval.overall_accuracy}%</div>
                   </div>
-
                   <div className="statTile">
                     <div className="statLabel">Seen Accuracy</div>
-                    <div className="statValue">{perf.seen_accuracy}%</div>
+                    <div className="statValue">{selectedEval.seen_accuracy}%</div>
                   </div>
-
                   <div className="statTile">
                     <div className="statLabel">Unseen Accuracy</div>
-                    <div className="statValue">{perf.unseen_accuracy}%</div>
+                    <div className="statValue">{selectedEval.unseen_accuracy}%</div>
+                  </div>
+                  <div className="statTile">
+                    <div className="statLabel">Macro F1</div>
+                    <div className="statValue">{selectedEval.macro_f1}%</div>
+                  </div>
+                  <div className="statTile">
+                    <div className="statLabel">Macro Precision</div>
+                    <div className="statValue">{selectedEval.macro_precision}%</div>
+                  </div>
+                  <div className="statTile">
+                    <div className="statLabel">Macro Recall</div>
+                    <div className="statValue">{selectedEval.macro_recall}%</div>
                   </div>
                 </div>
 
                 <div className="familyInfoWrap">
                   <div className="familyInfoCard">
                     <div className="familyInfoTitle">Seen Families</div>
-                    <div className="familyInfoText">{perf.seen_families.join(", ")}</div>
+                    <div className="familyInfoText">{selectedEval.seen_families.join(", ")}</div>
                   </div>
-
                   <div className="familyInfoCard">
                     <div className="familyInfoTitle">Unseen Families</div>
-                    <div className="familyInfoText">{perf.unseen_families.join(", ")}</div>
+                    <div className="familyInfoText">{selectedEval.unseen_families.join(", ")}</div>
                   </div>
                 </div>
-              </>
-            )}
 
-            {!perfLoading && !perfError && !perf && (
-              <div className="small">No Exp1 performance data found.</div>
+                <div className="tableWrap">
+                  <table className="perfTable">
+                    <thead>
+                      <tr>
+                        <th>Family</th>
+                        <th>Accuracy</th>
+                        <th>Precision</th>
+                        <th>Recall</th>
+                        <th>F1</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.entries(selectedEval.per_family).map(([family, stats]) => (
+                        <tr key={family}>
+                          <td>{family}</td>
+                          <td>{stats.accuracy}%</td>
+                          <td>{stats.precision}%</td>
+                          <td>{stats.recall}%</td>
+                          <td>{stats.f1}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
         </div>

@@ -1,4 +1,5 @@
 import numpy as np
+
 from SETTINGS import ensure_folders, FAMILIES, SUPPORT_EMB_DIR, EXP_IMAGE_SIZE, DEFAULT_THRESHOLD
 from ApkToGrayImage import apk_bytes_to_gray_image
 from ResizeImage import resize_gray
@@ -10,10 +11,11 @@ def load_support_embeddings(exp: str):
     items = []
     base = SUPPORT_EMB_DIR / exp
     for fam in FAMILIES:
-        for p in (base / fam).glob("*.npy"):
+        fam_dir = base / fam
+        for p in fam_dir.glob("*.npy"):
             items.append((fam, p.stem, np.load(p)))
     if not items:
-        raise RuntimeError("Support embeddings not found. Run SaveSupportEmbeddings.py first.")
+        raise RuntimeError(f"Support embeddings not found for {exp}. Generate support embeddings first.")
     return items
 
 def scan_apk(apk_bytes: bytes, exp: str, model, threshold=None, device="cpu"):
@@ -29,12 +31,16 @@ def scan_apk(apk_bytes: bytes, exp: str, model, threshold=None, device="cpu"):
 
     best = None
     for fam, sample, s in support:
-        if exp == "exp1":
-            d = euclidean(q, s)      # thesis-like for exp1
-        else:
-            d = abs_distance(q, s)   # thesis-like for exp2/exp3
+        d = euclidean(q, s) if exp == "exp1" else abs_distance(q, s)
         if best is None or d < best["score"]:
-            best = {"family": fam, "matched_sample": sample, "score": d}
+            best = {"family": fam, "matched_sample": sample, "score": float(d)}
 
     decision = decide(best["family"], best["score"], threshold)
-    return {"experiment": exp, "threshold": threshold, "best_match": best, "decision": decision}
+
+    return {
+        "experiment": exp,
+        "threshold": threshold,
+        "image_size": size,
+        "best_match": best,
+        "decision": decision
+    }
